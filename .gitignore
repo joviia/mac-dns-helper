@@ -1,0 +1,5 @@
+build/
+dist/
+MacPilot.xcodeproj/
+.DS_Store
+.workbuddy/

@@ -1,0 +1,91 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # 配置了证书 Secrets 时使用 Developer ID 签名，否则使用临时签名
+      - name: Import signing certificate
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          if [ -z "$CERT_P12" ]; then
+            echo "ADHOC=1" >> "$GITHUB_ENV"
+            echo "::notice::未配置签名证书，本次使用临时签名，特权助手不可用"
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASSWORD=$(uuidgen)
+          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          rm "$RUNNER_TEMP/cert.p12"
+
+      - name: Test and package
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          ./scripts/build.sh
+          cd dist && shasum -a 256 MacPilot.dmg > MacPilot.dmg.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MacPilot
+          path: dist/
+          if-no-files-found: error
+
+      - name: Describe signing
+        if: github.ref_type == 'tag'
+        run: |
+          if [ "${ADHOC:-0}" = 1 ]; then
+            echo "> 此版本为临时签名，未公证：特权助手不可用，每次操作会弹出系统授权窗口。" > notes.md
+          else
+            echo "> 此版本使用 Developer ID 签名，未公证。" > notes.md
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: notes
+          path: notes.md
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -n MacPilot -D dist
+          gh run download "$GITHUB_RUN_ID" -n notes
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "MacPilot $GITHUB_REF_NAME" --notes-file notes.md --generate-notes
