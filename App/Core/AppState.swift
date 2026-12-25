@@ -14,8 +14,11 @@ final class AppState: ObservableObject {
     @Published private(set) var checking = false
     @Published private(set) var helperStatus = PrivilegedClient.daemon.status
     @Published private(set) var loginItemEnabled = SMAppService.mainApp.status == .enabled
+    @Published private(set) var tunnelCount = 0
+    @Published private(set) var proxyRunning = false
     @Published var message: String?
 
+    private let proxy = LocalProxy()
     private var monitor: NetworkMonitor?
     private var timer: Timer?
     private var pendingCheck: Task<Void, Never>?
@@ -43,7 +46,56 @@ final class AppState: ObservableObject {
             Task { @MainActor in self?.refreshServiceStatus() }
         }
         updateTimer()
+        proxy.onTunnel = { [weak self] count in Task { @MainActor in self?.tunnelCount = count } }
+        if settings.isolation {
+            Task {
+                do { try await startProxy() } catch { log(.failure, "连接隔离启动失败", error.localizedDescription) }
+            }
+        }
         scheduleCheck(after: 0)
+    }
+
+    // MARK: - 连接隔离
+
+    private func startProxy() async throws {
+        do {
+            try await proxy.start(domains: settings.isolationDomains)
+            proxyRunning = true
+        } catch {
+            throw PrivilegedError.failed("本机端口 \(Isolation.port) 无法使用：\(error.localizedDescription)")
+        }
+    }
+
+    func setIsolation(_ enabled: Bool) {
+        guard busy == nil else { return }
+        let title = enabled ? "开启连接隔离" : "关闭连接隔离"
+        busy = title
+        let requested = settings.service
+        Task {
+            defer { busy = nil }
+            do {
+                // 先确认转发可用，再改系统代理
+                if enabled { try await startProxy() }
+                try await PrivilegedClient.perform(enabled ? .isolateOn : .isolateOff, service: "", servers: [])
+                snapshot = await Task.detached { NetworkReader.snapshot(service: requested) }.value
+                if enabled, !snapshot.isolated {
+                    try? await PrivilegedClient.perform(.isolateOff, service: "", servers: [])
+                    throw PrivilegedError.failed("当前网络已配置其他代理，为避免冲突没有修改")
+                }
+                settings.isolation = enabled
+                if !enabled { stopProxy() }
+                log(.success, title, enabled ? settings.isolationDomains.joined(separator: ", ") : "已恢复直连")
+            } catch {
+                if enabled, !settings.isolation { stopProxy() }
+                log(.failure, "\(title)失败", error.localizedDescription)
+                message = "\(title)失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func stopProxy() {
+        proxy.stop()
+        proxyRunning = false
     }
 
     // MARK: - 操作
@@ -168,6 +220,7 @@ final class AppState: ObservableObject {
     private func settingsChanged(from old: AppSettings) {
         guard settings != old else { return }
         Storage.save(settings)
+        if settings.isolationDomains != old.isolationDomains { proxy.update(domains: settings.isolationDomains) }
         if settings.periodicCheck != old.periodicCheck { updateTimer() }
         if settings.hotKeyEnabled != old.hotKeyEnabled, !HotKey.shared.setEnabled(settings.hotKeyEnabled) {
             message = "快捷键 ⌃⌥⌘D 注册失败，可能被其他应用占用"

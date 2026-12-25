@@ -75,6 +75,25 @@ struct DNSView: View {
                 }
                 .disabled(state.busy != nil)
             }
+            Section("连接隔离") {
+                Toggle(isOn: Binding(get: { state.settings.isolation }, set: { state.setIsolation($0) })) {
+                    Text("修复 GitHub 的 Fastly unknown domain 报错")
+                    Text("让指定域名各用独立连接。只在本机转发，不解密内容。")
+                }
+                .disabled(state.busy != nil)
+                if state.settings.isolation {
+                    LabeledContent("状态") {
+                        if state.proxyRunning && state.snapshot.isolated {
+                            Text("运行中，已转发 \(state.tunnelCount) 个连接").foregroundStyle(.green)
+                        } else {
+                            HStack {
+                                Text("未在当前网络生效").foregroundStyle(.orange)
+                                Button("重试") { state.setIsolation(true) }.disabled(state.busy != nil)
+                            }
+                        }
+                    }
+                }
+            }
             Section("当前网络") {
                 row("系统实际使用", state.snapshot.effectiveDNS)
                 row("\(state.snapshot.service.isEmpty ? "网络服务" : state.snapshot.service) 手动配置", state.snapshot.manualDNS, empty: "自动")
@@ -222,6 +241,7 @@ struct SettingsView: View {
     @EnvironmentObject private var state: AppState
     @State private var dns = ""
     @State private var domain = ""
+    @State private var isolated = ""
 
     private var services: [String] {
         let known = state.snapshot.services
@@ -229,6 +249,7 @@ struct SettingsView: View {
         return current.isEmpty || known.contains(current) ? known : known + [current]
     }
     private var parsedDNS: [String] { Parsers.servers(dns) }
+    private var isolatedDomains: [String] { Parsers.servers(isolated.lowercased()) }
     private var canSave: Bool {
         parsedDNS.count <= 8 && parsedDNS.allSatisfy(DNSCommands.isValidIP)
             && Parsers.isValidDomain(domain)
@@ -286,6 +307,17 @@ struct SettingsView: View {
                 Text("网络变化、VPN 断开和唤醒后会检测。自动修复需要先启用特权助手，否则只提醒。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("连接隔离") {
+                TextField("域名", text: $isolated)
+                HStack {
+                    Text("包含子域名，多个用逗号分隔。修改后重启浏览器生效；MacPilot 退出后浏览器会改为直连。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("保存") { state.settings.isolationDomains = isolatedDomains }
+                        .disabled(isolatedDomains.isEmpty || !isolatedDomains.allSatisfy(Parsers.isValidDomain)
+                                  || isolatedDomains == state.settings.isolationDomains)
+                }
+            }
             Section("通用") {
                 Toggle("全局快捷键 ⌃⌥⌘D 一键修复", isOn: $state.settings.hotKeyEnabled)
                 Toggle("登录时自动启动", isOn: Binding(get: { state.loginItemEnabled },
@@ -296,6 +328,7 @@ struct SettingsView: View {
         .onAppear {
             dns = state.settings.preferredDNS.joined(separator: ", ")
             domain = state.settings.testDomain
+            isolated = state.settings.isolationDomains.joined(separator: ", ")
             state.refreshServiceStatus()
         }
     }

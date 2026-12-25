@@ -76,25 +76,6 @@ enum Parsers {
         }
     }
 
-    /// 解析 networksetup -listnetworkserviceorder，返回有对应网卡的服务。
-    static func serviceDevices(_ output: String) -> [(name: String, device: String)] {
-        var result: [(name: String, device: String)] = []
-        var name = ""
-        for line in output.split(whereSeparator: \.isNewline).map(String.init) {
-            if line.hasPrefix("(Hardware Port:") {
-                guard let range = line.range(of: "Device: ", options: .backwards) else { continue }
-                let device = String(line[range.upperBound...].dropLast())
-                if !name.isEmpty, !device.isEmpty { result.append((name, device)) }
-                name = ""
-            } else if let range = line.range(of: "^\\([0-9]+\\) ", options: .regularExpression) {
-                name = String(line[range.upperBound...])
-            } else {
-                name = "" // 已停用的服务以 (*) 开头
-            }
-        }
-        return result
-    }
-
     /// compare 为 false 时没有可信的参照，只判断系统能否解析。
     static func evaluate(system: [String], expected: [String], compare: Bool = true) -> Health {
         if system.contains(where: { $0.hasPrefix("198.18.") || $0.hasPrefix("198.19.") }) { return .proxied }

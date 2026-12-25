@@ -33,8 +33,7 @@ final class HelperService: NSObject, HelperProtocol, NSXPCListenerDelegate {
                 return reply(false, "不支持的操作")
             }
             do {
-                let commands = try DNSCommands.build(op, service: service, servers: servers,
-                                                     knownServices: CommandRunner.services())
+                let commands = try CommandPlanner.plan(op, service: service, servers: servers)
                 var failures: [String] = []
                 for command in commands {
                     let result = CommandRunner.run(command)

@@ -76,10 +76,10 @@ enum PrivilegedClient {
 
     private static func viaPrompt(_ op: DNSOperation, service: String, servers: [String]) async throws {
         try await Task.detached {
-            let commands = try DNSCommands.build(op, service: service, servers: servers,
-                                                 knownServices: CommandRunner.services())
+            let commands = try CommandPlanner.plan(op, service: service, servers: servers)
+            if commands.isEmpty { return }
             // 脚本作为参数传入，不拼接进 AppleScript 源码
-            let source = "on run argv\ndo shell script (item 1 of argv) with prompt \"MacPilot 需要修改 DNS 设置。\" with administrator privileges\nend run"
+            let source = "on run argv\ndo shell script (item 1 of argv) with prompt \"MacPilot 需要修改网络设置。\" with administrator privileges\nend run"
             let result = CommandRunner.run(
                 ["/usr/bin/osascript", "-e", source, DNSCommands.shellScript(commands)], timeout: 180)
             if !result.ok {

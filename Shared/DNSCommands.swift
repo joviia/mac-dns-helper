@@ -6,6 +6,7 @@ enum DNSOperation: String {
     case set     // 设置指定 DNS + 刷新
     case reset   // 恢复自动 DNS + 刷新
     case repair  // 设置 → 刷新 → 恢复自动 → 刷新
+    case isolateOn, isolateOff // 开关连接隔离的自动代理，见 Isolation
 }
 
 enum DNSCommandError: LocalizedError, Equatable {
@@ -36,12 +37,32 @@ enum DNSCommands {
             .filter { !$0.hasPrefix("An asterisk") && !$0.hasPrefix("*") && !$0.isEmpty }
     }
 
+    /// 解析 networksetup -listnetworkserviceorder，返回有对应网卡的服务。
+    static func serviceDevices(_ output: String) -> [(name: String, device: String)] {
+        var result: [(name: String, device: String)] = []
+        var name = ""
+        for line in output.split(whereSeparator: \.isNewline).map(String.init) {
+            if line.hasPrefix("(Hardware Port:") {
+                guard let range = line.range(of: "Device: ", options: .backwards) else { continue }
+                let device = String(line[range.upperBound...].dropLast())
+                if !name.isEmpty, !device.isEmpty { result.append((name, device)) }
+                name = ""
+            } else if let range = line.range(of: "^\\([0-9]+\\) ", options: .regularExpression) {
+                name = String(line[range.upperBound...])
+            } else {
+                name = "" // 已停用的服务以 (*) 开头
+            }
+        }
+        return result
+    }
+
     /// 校验参数并生成要执行的命令（可执行文件 + 参数数组，不经过 shell）。
     static func build(_ op: DNSOperation, service: String, servers: [String],
                       knownServices: [String]) throws -> [[String]] {
         let flush = [["/usr/bin/dscacheutil", "-flushcache"],
                      ["/usr/bin/killall", "-HUP", "mDNSResponder"]]
         if op == .flush { return flush }
+        guard op == .set || op == .reset || op == .repair else { return [] }
 
         guard knownServices.contains(service), !service.hasPrefix("-") else {
             throw DNSCommandError.invalidService(service)

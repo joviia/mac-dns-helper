@@ -98,6 +98,9 @@ struct MenuContent: View {
             Button("恢复自动 DNS") { state.resetToAuto() }
         }
         .disabled(state.busy != nil)
+        Toggle("连接隔离（修复 GitHub 报错）", isOn: Binding(get: { state.settings.isolation },
+                                                  set: { state.setIsolation($0) }))
+            .disabled(state.busy != nil)
         Button("重新检测") { state.checkNow() }
         Divider()
         Button("打开主窗口") { MainWindow.show() }

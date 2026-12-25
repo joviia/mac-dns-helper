@@ -7,6 +7,7 @@ struct NetworkSnapshot: Equatable {
     var manualDNS: [String] = []     // 选中服务的手动配置，空 = 自动
     var effectiveDNS: [String] = []  // 系统当前实际使用
     var dhcpDNS: [String] = []       // 路由器下发
+    var isolated = false             // 该服务的自动代理是否指向本应用
     var interface = ""
     var ip = ""
     var router = ""
@@ -25,7 +26,7 @@ enum NetworkReader {
         snap.interface = global["PrimaryInterface"] as? String ?? ""
         snap.router = global["Router"] as? String ?? ""
 
-        let devices = Parsers.serviceDevices(
+        let devices = DNSCommands.serviceDevices(
             CommandRunner.run([DNSCommands.networksetup, "-listnetworkserviceorder"]).output)
         let automatic = devices.first { $0.device == snap.interface }
             ?? devices.first { !value("State:/Network/Interface/\($0.device)/IPv4").isEmpty }
@@ -33,6 +34,8 @@ enum NetworkReader {
         snap.service = service
         snap.services = CommandRunner.services()
         if !service.isEmpty {
+            let proxy = Isolation.state(of: service)
+            snap.isolated = proxy.isOurs && proxy.enabled
             let manual = CommandRunner.run([DNSCommands.networksetup, "-getdnsservers", service])
             snap.manualDNS = manual.output.split(whereSeparator: \.isNewline).map(String.init)
                 .filter(DNSCommands.isValidIP)

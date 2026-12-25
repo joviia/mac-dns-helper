@@ -74,8 +74,41 @@ final class MacPilotTests: XCTestCase {
         (3) Some VPN
         (Hardware Port: com.example.vpn, Device: )
         """
-        let result = Parsers.serviceDevices(output)
+        let result = DNSCommands.serviceDevices(output)
         XCTAssertEqual(result.map(\.name), ["USB LAN", "Wi-Fi"])
         XCTAssertEqual(result.map(\.device), ["en7", "en0"])
+    }
+
+    func testIsolationParsing() {
+        XCTAssertEqual(Isolation.parse("URL: (null)\nEnabled: No"), .init())
+        let ours = Isolation.parse("URL: \(Isolation.pacURL)\nEnabled: Yes")
+        XCTAssertTrue(ours.isOurs && ours.enabled)
+        XCTAssertFalse(Isolation.parse("URL: http://other/x.pac\nEnabled: Yes").isOurs)
+        XCTAssertTrue(Isolation.parse("Enabled: Yes\nServer: 1.2.3.4\nPort: 1\nAuthenticated Proxy Enabled: 0").enabled)
+    }
+
+    func testDomainMatching() {
+        XCTAssertTrue(LocalProxy.matches("API.github.com", ["github.com"]))
+        XCTAssertFalse(LocalProxy.matches("evilgithub.com", ["github.com"]))
+        XCTAssertFalse(LocalProxy.pac(domains: ["a\"b"], port: 1).contains("a\"b"))
+    }
+
+    func testProxyServesPacAndRejectsOthers() async throws {
+        let proxy = LocalProxy()
+        try await proxy.start(domains: ["github.com"], port: 17999)
+        defer { proxy.stop() }
+        let pac = CommandRunner.run(["/usr/bin/curl", "--noproxy", "*", "-s", "http://127.0.0.1:17999/proxy.pac"]).output
+        XCTAssertTrue(pac.contains("PROXY 127.0.0.1:17999; DIRECT"))
+        let denied = CommandRunner.run(["/usr/bin/curl", "-s", "-o", "/dev/null", "-w", "%{http_connect}", "--noproxy", "",
+                                        "-x", "http://127.0.0.1:17999", "https://example.com/"]).output
+        XCTAssertEqual(denied, "403")
+    }
+
+    func testOldSettingsSurviveUpgrade() {
+        let old = Data(#"{"service":"USB LAN","preferredDNS":["192.0.2.1"]}"#.utf8)
+        let settings = Storage.decodeSettings(old)
+        XCTAssertEqual(settings.service, "USB LAN")
+        XCTAssertEqual(settings.preferredDNS, ["192.0.2.1"])
+        XCTAssertEqual(settings.isolationDomains, LocalProxy.defaultDomains)
     }
 }
