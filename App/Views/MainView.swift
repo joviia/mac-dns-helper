@@ -84,7 +84,7 @@ struct DNSView: View {
                 if state.settings.isolation {
                     LabeledContent("状态") {
                         if state.proxyRunning && state.snapshot.isolated {
-                            Text("运行中，已转发 \(state.tunnelCount) 个连接").foregroundStyle(.green)
+                            Text("运行中，当前 \(state.tunnelCount) 个连接").foregroundStyle(.green)
                         } else {
                             HStack {
                                 Text("未在当前网络生效").foregroundStyle(.orange)

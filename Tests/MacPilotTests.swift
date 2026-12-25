@@ -111,4 +111,16 @@ final class MacPilotTests: XCTestCase {
         XCTAssertEqual(settings.preferredDNS, ["192.0.2.1"])
         XCTAssertEqual(settings.isolationDomains, LocalProxy.defaultDomains)
     }
+
+    /// 解析失败必须直接报错，不能交给系统改走代理（会连回自己形成循环）。
+    func testUnresolvableHostFailsWithoutLooping() async throws {
+        let proxy = LocalProxy()
+        try await proxy.start(domains: ["nope.invalid"], port: 17996)
+        defer { proxy.stop() }
+        let code = CommandRunner.run(["/usr/bin/curl", "-s", "-o", "/dev/null", "-w", "%{http_connect}", "--noproxy", "",
+                                      "-x", "http://127.0.0.1:17996", "https://nope.invalid/"]).output
+        XCTAssertEqual(code, "502")
+        XCTAssertFalse(LocalProxy.matches("192.0.2.1", ["2.1"]))
+        XCTAssertTrue(LocalProxy.pac(domains: ["github.com"], port: 1).contains("test(host)"))
+    }
 }

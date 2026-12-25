@@ -9,11 +9,18 @@ final class LocalProxy: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.zhouwei.macpilot.proxy")
     private var listener: NWListener?
     private var domains: [String] = []
-    private var tunnels = 0
-    var onTunnel: ((Int) -> Void)?
+    private var active = 0
+    /// 当前打开的连接数变化时回调。
+    var onChange: ((Int) -> Void)?
+    private let resolver: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 16
+        return queue
+    }()
 
     static func matches(_ host: String, _ domains: [String]) -> Bool {
         let host = host.lowercased()
+        guard !DNSCommands.isValidIP(host) else { return false }
         return domains.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
@@ -24,6 +31,7 @@ final class LocalProxy: @unchecked Sendable {
         function FindProxyForURL(url, host) {
           var d = [\(list)];
           host = host.toLowerCase();
+          if (/^[0-9.]+$/.test(host) || host.indexOf(":") >= 0) return "DIRECT";
           if (url.substring(0, 6) == "https:")
             for (var i = 0; i < d.length; i++)
               if (host == d[i] || dnsDomainIs(host, "." + d[i])) return "PROXY 127.0.0.1:\(port); DIRECT";
@@ -123,43 +131,98 @@ final class LocalProxy: @unchecked Sendable {
                     completion: .contentProcessed { _ in client.cancel() })
     }
 
+    /// 自己解析域名再按 IP 连接。若把域名交给系统，解析失败时系统会改走代理，
+    /// 也就是连回自己，形成循环。PAC 对 IP 一律返回直连，所以按 IP 连接不会绕回来。
     private func connect(_ client: NWConnection, host: String, rest: Data) {
-        let tcp = NWProtocolTCP.Options()
-        tcp.connectionTimeout = 20
-        tcp.enableKeepalive = true
-        tcp.keepaliveIdle = 60
-        let parameters = NWParameters(tls: nil, tcp: tcp)
-        parameters.preferNoProxies = true // 避免又绕回自己
-        let upstream = NWConnection(host: NWEndpoint.Host(host), port: 443, using: parameters)
-        var opened = false
+        let attempt = Attempt()
         let timeout = DispatchWorkItem { [weak self] in
-            guard !opened else { return }
-            opened = true
-            upstream.cancel()
+            guard !attempt.done else { return }
+            attempt.done = true
+            attempt.upstream?.cancel()
             self?.reply(client, "504 Gateway Timeout")
         }
         queue.asyncAfter(deadline: .now() + 25, execute: timeout)
+        resolver.addOperation { [weak self] in
+            let addresses = Self.resolve(host)
+            self?.queue.async {
+                self?.dial(client, addresses[...], rest: rest, attempt: attempt, timeout: timeout)
+            }
+        }
+    }
+
+    private final class Attempt {
+        var done = false
+        var upstream: NWConnection?
+    }
+
+    static func resolve(_ host: String) -> [String] {
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        var list: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, "443", &hints, &list) == 0 else { return [] }
+        defer { freeaddrinfo(list) }
+        var result: [String] = []
+        var next = list
+        while let item = next {
+            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(item.pointee.ai_addr, item.pointee.ai_addrlen, &name, socklen_t(name.count),
+                           nil, 0, NI_NUMERICHOST) == 0 {
+                let ip = String(cString: name)
+                if !result.contains(ip) { result.append(ip) }
+            }
+            next = item.pointee.ai_next
+        }
+        return result
+    }
+
+    /// 依次尝试各个地址。
+    private func dial(_ client: NWConnection, _ addresses: ArraySlice<String>, rest: Data,
+                      attempt: Attempt, timeout: DispatchWorkItem) {
+        guard !attempt.done else { return }
+        guard let address = addresses.first else {
+            attempt.done = true
+            timeout.cancel()
+            return reply(client, "502 Bad Gateway")
+        }
+        let tcp = NWProtocolTCP.Options()
+        tcp.connectionTimeout = 10
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 60
+        let parameters = NWParameters(tls: nil, tcp: tcp)
+        parameters.preferNoProxies = true
+        let upstream = NWConnection(host: NWEndpoint.Host(address), port: 443, using: parameters)
+        attempt.upstream = upstream
+        var tunnel: Tunnel?
+        var abandoned = false
         upstream.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+            guard let self, !abandoned else { return }
             switch state {
-            case .ready where !opened:
-                opened = true
+            case .ready where !attempt.done:
+                attempt.done = true
                 timeout.cancel()
-                self.tunnels += 1
-                self.onTunnel?(self.tunnels)
+                self.active += 1
+                self.onChange?(self.active)
                 client.send(content: Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8),
                             completion: .contentProcessed { _ in })
                 if !rest.isEmpty { upstream.send(content: rest, completion: .contentProcessed { _ in }) }
-                let tunnel = Tunnel(client, upstream)
-                tunnel.pump(from: client, to: upstream)
-                tunnel.pump(from: upstream, to: client)
-            case .failed:
-                timeout.cancel()
-                if opened { client.cancel() } else {
-                    opened = true
-                    self.reply(client, "502 Bad Gateway")
+                let new = Tunnel(client, upstream) { [weak self] in
+                    guard let self else { return }
+                    self.active -= 1
+                    self.onChange?(self.active)
                 }
-                upstream.cancel()
+                tunnel = new
+                new.pump(from: client, to: upstream)
+                new.pump(from: upstream, to: client)
+            case .failed, .waiting:
+                if let tunnel {
+                    tunnel.close()
+                } else if !attempt.done {
+                    abandoned = true
+                    upstream.cancel()
+                    self.dial(client, addresses.dropFirst(), rest: rest, attempt: attempt, timeout: timeout)
+                }
+            case .cancelled:
+                tunnel = nil
             default: break
             }
         }
@@ -169,11 +232,16 @@ final class LocalProxy: @unchecked Sendable {
     private final class Tunnel {
         private let a: NWConnection, b: NWConnection
         private var finished = 0
-        init(_ a: NWConnection, _ b: NWConnection) { (self.a, self.b) = (a, b) }
+        private var onClose: (() -> Void)?
+        init(_ a: NWConnection, _ b: NWConnection, onClose: @escaping () -> Void) {
+            (self.a, self.b, self.onClose) = (a, b, onClose)
+        }
 
-        private func close() {
+        func close() {
             a.cancel()
             b.cancel()
+            onClose?()
+            onClose = nil
         }
 
         /// 等上一段发完再读下一段，自带背压。

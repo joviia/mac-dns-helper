@@ -46,7 +46,7 @@ final class AppState: ObservableObject {
             Task { @MainActor in self?.refreshServiceStatus() }
         }
         updateTimer()
-        proxy.onTunnel = { [weak self] count in Task { @MainActor in self?.tunnelCount = count } }
+        proxy.onChange = { [weak self] count in Task { @MainActor in self?.tunnelCount = count } }
         if settings.isolation {
             Task {
                 do { try await startProxy() } catch { log(.failure, "连接隔离启动失败", error.localizedDescription) }
