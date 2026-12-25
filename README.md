@@ -12,18 +12,32 @@ macOS 菜单栏 DNS 工具：一键修复 DNS，不用再打开终端敲命令�
 - **免密码执行**：通过特权助手完成，首次批准后不再输入密码
 - 操作日志、开机启动、深色模式
 
-默认的一键修复等同于：
+## 一键修复做了什么
+
+1. 把当前网络服务的 DNS 重设一遍，并刷新缓存
+2. 恢复自动获取 DNS，再次刷新缓存
+
+等同于以下命令，其中的网络服务和 DNS 地址会自动识别：
 
 ```bash
-sudo networksetup -setdnsservers Wi-Fi 192.168.220.2
+sudo networksetup -setdnsservers <网络服务> <DNS 地址>
 sudo dscacheutil -flushcache
 sudo killall -HUP mDNSResponder
-sudo networksetup -setdnsservers Wi-Fi empty
+sudo networksetup -setdnsservers <网络服务> empty
 sudo dscacheutil -flushcache
 sudo killall -HUP mDNSResponder
 ```
 
-网络服务、首选 DNS 和检测域名都可以在设置中修改。`192.168.220.2` 是作者家里的 DNS 服务器，其他人使用时请先改掉。
+## 设置
+
+默认配置可以直接使用，按需调整：
+
+| 设置 | 默认 | 说明 |
+|---|---|---|
+| 网络服务 | 自动选择 | 当前正在使用的网络，也可以指定 |
+| 首选 DNS | 空 | 留空时使用路由器下发的 DNS；填写后还会对比解析结果，发现不一致时提示异常 |
+| 修复完成后 | 恢复自动获取 | 填写首选 DNS 后，可改为固定使用它 |
+| 检测域名 | `dns.google` | 用于检测的域名，应选择 IP 固定的域名，否则可能误报 |
 
 ## 安装
 
@@ -39,10 +53,9 @@ sudo killall -HUP mDNSResponder
 
 ```bash
 ./scripts/build.sh           # 测试、构建并打包到 dist/MacPilot.dmg
+TEAM_ID=你的TeamID ./scripts/build.sh   # 使用自己的 Developer ID 证书
 ADHOC=1 ./scripts/build.sh   # 没有开发者证书时使用
 ```
-
-用自己的证书签名时，需同时修改 `project.yml` 和 `Shared/HelperProtocol.swift` 中的 Team ID。
 
 | 目录 | 内容 |
 |---|---|
@@ -68,3 +81,9 @@ git push origin v1.0.1
 |---|---|
 | `MACOS_CERT_P12` | Developer ID Application 证书（含私钥）导出为 .p12 后的 Base64 |
 | `MACOS_CERT_PASSWORD` | 导出 .p12 时设置的密码 |
+
+Fork 后使用自己的证书，还需在仓库 Variables 中设置 `TEAM_ID`。
+
+## 许可证
+
+[MIT](LICENSE)

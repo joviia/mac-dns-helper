@@ -21,7 +21,7 @@ enum Health: Equatable {
         case .healthy: return "DNS 正常"
         case .polluted: return "解析结果异常"
         case .systemFailed: return "系统无法解析域名"
-        case .preferredUnreachable: return "首选 DNS 无响应"
+        case .preferredUnreachable: return "DNS 服务器无响应"
         case .proxied: return "代理正在接管 DNS"
         }
     }
@@ -29,11 +29,11 @@ enum Health: Equatable {
     var detail: String {
         switch self {
         case .unknown: return "点击「重新检测」查看当前状态"
-        case .healthy: return "系统解析结果与首选 DNS 一致"
+        case .healthy: return "系统可以正常解析域名"
         case .polluted(let system, let expected):
             return "系统得到 \(system.joined(separator: ", "))，首选 DNS 返回 \(expected.joined(separator: ", "))"
-        case .systemFailed: return "首选 DNS 可以解析，但系统解析失败"
-        case .preferredUnreachable: return "可能不在家里的网络，或 DNS 服务器已离线"
+        case .systemFailed: return "DNS 服务器可以解析，但系统解析失败"
+        case .preferredUnreachable: return "可能已断网、切换了网络，或 DNS 服务器已离线"
         case .proxied: return "检测到 Fake-IP 地址，此时不判断污染"
         }
     }
@@ -76,8 +76,29 @@ enum Parsers {
         }
     }
 
-    static func evaluate(system: [String], expected: [String]) -> Health {
+    /// 解析 networksetup -listnetworkserviceorder，返回有对应网卡的服务。
+    static func serviceDevices(_ output: String) -> [(name: String, device: String)] {
+        var result: [(name: String, device: String)] = []
+        var name = ""
+        for line in output.split(whereSeparator: \.isNewline).map(String.init) {
+            if line.hasPrefix("(Hardware Port:") {
+                guard let range = line.range(of: "Device: ", options: .backwards) else { continue }
+                let device = String(line[range.upperBound...].dropLast())
+                if !name.isEmpty, !device.isEmpty { result.append((name, device)) }
+                name = ""
+            } else if let range = line.range(of: "^\\([0-9]+\\) ", options: .regularExpression) {
+                name = String(line[range.upperBound...])
+            } else {
+                name = "" // 已停用的服务以 (*) 开头
+            }
+        }
+        return result
+    }
+
+    /// compare 为 false 时没有可信的参照，只判断系统能否解析。
+    static func evaluate(system: [String], expected: [String], compare: Bool = true) -> Health {
         if system.contains(where: { $0.hasPrefix("198.18.") || $0.hasPrefix("198.19.") }) { return .proxied }
+        if !compare, !system.isEmpty { return .healthy }
         if expected.isEmpty { return .preferredUnreachable }
         if system.isEmpty { return .systemFailed }
         return Set(system).isDisjoint(with: expected)

@@ -77,7 +77,7 @@ struct DNSView: View {
             }
             Section("当前网络") {
                 row("系统实际使用", state.snapshot.effectiveDNS)
-                row("\(state.settings.service) 手动配置", state.snapshot.manualDNS, empty: "自动")
+                row("\(state.snapshot.service.isEmpty ? "网络服务" : state.snapshot.service) 手动配置", state.snapshot.manualDNS, empty: "自动")
                 row("路由器下发", state.snapshot.dhcpDNS)
                 row("本机 IP", [state.snapshot.ip])
                 row("网关", [state.snapshot.router])
@@ -225,11 +225,12 @@ struct SettingsView: View {
 
     private var services: [String] {
         let known = state.snapshot.services
-        return known.contains(state.settings.service) ? known : known + [state.settings.service]
+        let current = state.settings.service
+        return current.isEmpty || known.contains(current) ? known : known + [current]
     }
     private var parsedDNS: [String] { Parsers.servers(dns) }
     private var canSave: Bool {
-        !parsedDNS.isEmpty && parsedDNS.count <= 8 && parsedDNS.allSatisfy(DNSCommands.isValidIP)
+        parsedDNS.count <= 8 && parsedDNS.allSatisfy(DNSCommands.isValidIP)
             && Parsers.isValidDomain(domain)
             && (parsedDNS != state.settings.preferredDNS || domain != state.settings.testDomain)
     }
@@ -257,16 +258,18 @@ struct SettingsView: View {
             }
             Section("修复") {
                 Picker("网络服务", selection: $state.settings.service) {
+                    Text("自动选择").tag("")
                     ForEach(services, id: \.self) { Text($0).tag($0) }
                 }
                 Picker("修复完成后", selection: $state.settings.keepPreferred) {
                     Text("恢复自动获取").tag(false)
                     Text("固定使用首选 DNS").tag(true)
                 }
-                TextField("首选 DNS", text: $dns)
+                .disabled(state.settings.preferredDNS.isEmpty)
+                TextField("首选 DNS", text: $dns, prompt: Text("留空则使用路由器下发的 DNS"))
                 TextField("检测域名", text: $domain)
                 HStack {
-                    Text("检测域名应选容易被污染、且首选 DNS 结果稳定的域名。").font(.caption).foregroundStyle(.secondary)
+                    Text("填写首选 DNS 后，会用检测域名对比解析结果，请选 IP 固定的域名。").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("保存") {
                         state.settings.preferredDNS = parsedDNS

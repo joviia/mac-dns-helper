@@ -19,16 +19,17 @@ enum GuardAction: String, Codable, CaseIterable, Identifiable {
 }
 
 struct AppSettings: Codable, Equatable {
-    var service = "Wi-Fi"
-    var preferredDNS = ["192.168.220.2"]
-    /// false：修复后恢复自动（与原命令一致）；true：修复后固定使用首选 DNS
+    /// 空字符串 = 自动选择当前正在使用的网络服务
+    var service = ""
+    /// 空 = 使用路由器下发的 DNS
+    var preferredDNS: [String] = []
+    /// false：修复后恢复自动；true：修复后固定使用首选 DNS（需先填写首选 DNS）
     var keepPreferred = false
-    var testDomain = "www.google.com"
+    var testDomain = "dns.google"
     var guardAction = GuardAction.notify
     var periodicCheck = false
     var hotKeyEnabled = true
     var profiles = [
-        DNSProfile(name: "家庭 DNS", servers: ["192.168.220.2"]),
         DNSProfile(name: "阿里 DNS", servers: ["223.5.5.5", "223.6.6.6"]),
         DNSProfile(name: "Cloudflare", servers: ["1.1.1.1", "1.0.0.1"]),
         DNSProfile(name: "Google", servers: ["8.8.8.8", "8.8.4.4"]),

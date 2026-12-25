@@ -49,9 +49,12 @@ final class AppState: ObservableObject {
     // MARK: - 操作
 
     func repair() {
-        let keep = settings.keepPreferred
-        run(keep ? .set : .repair, title: "一键修复 DNS", servers: settings.preferredDNS,
-            success: keep ? "已固定使用 \(settings.preferredDNS.joined(separator: ", ")) 并刷新缓存"
+        let preferred = settings.preferredDNS
+        let keep = settings.keepPreferred && !preferred.isEmpty
+        // 没有首选 DNS 时用路由器下发的地址重设；连这个也没有就直接恢复自动
+        let servers = preferred.isEmpty ? Array(snapshot.dhcpDNS.prefix(8)) : preferred
+        run(keep ? .set : servers.isEmpty ? .reset : .repair, title: "一键修复 DNS", servers: servers,
+            success: keep ? "已固定使用 \(preferred.joined(separator: ", ")) 并刷新缓存"
                           : "已重设 DNS、恢复自动获取并刷新缓存",
             requireReachable: keep)
     }
@@ -74,11 +77,15 @@ final class AppState: ObservableObject {
         guard busy == nil else { return }
         busy = title
         pendingCheck?.cancel()
-        let service = settings.service
+        let requested = settings.service
         let domain = settings.testDomain
         Task {
             defer { busy = nil }
             do {
+                let service = await Task.detached { NetworkReader.snapshot(service: requested).service }.value
+                if service.isEmpty, op != .flush {
+                    throw PrivilegedError.failed("没有找到正在使用的网络，请先连接网络或在设置中指定网络服务")
+                }
                 // 固定到不可用的 DNS 会直接断网，先确认能响应
                 if requireReachable {
                     let reachable = await Task.detached {
@@ -123,10 +130,11 @@ final class AppState: ObservableObject {
     private func refresh() async {
         checking = true
         let service = settings.service, domain = settings.testDomain, preferred = settings.preferredDNS
-        async let snap = Task.detached { NetworkReader.snapshot(service: service) }.value
-        async let result = Task.detached { NetworkReader.check(domain: domain, preferred: preferred) }.value
-        snapshot = await snap
-        health = await result
+        let snap = await Task.detached { NetworkReader.snapshot(service: service) }.value
+        snapshot = snap
+        health = await Task.detached {
+            NetworkReader.check(domain: domain, preferred: preferred, fallback: snap.dhcpDNS)
+        }.value
         checking = false
         refreshServiceStatus()
     }
