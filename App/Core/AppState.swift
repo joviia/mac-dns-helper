@@ -17,6 +17,7 @@ final class AppState: ObservableObject {
     @Published private(set) var tunnelCount = 0
     @Published private(set) var proxyRunning = false
     @Published var message: String?
+    @Published var page = Page.overview
 
     private let proxy = LocalProxy()
     private var monitor: NetworkMonitor?

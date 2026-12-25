@@ -47,14 +47,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 enum MainWindow {
     private static var window: NSWindow?
 
-    static func show() {
+    static func show(_ page: Page? = nil) {
+        if let page { AppState.shared.page = page }
         if window == nil {
             let new = NSWindow(contentViewController: NSHostingController(
                 rootView: MainView().environmentObject(AppState.shared)))
             new.title = "MacPilot"
             new.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             new.isReleasedWhenClosed = false
-            new.setContentSize(NSSize(width: 780, height: 620))
+            new.setContentSize(NSSize(width: 820, height: 640))
             new.center()
             window = new
         }
@@ -83,19 +84,23 @@ struct MenuContent: View {
 
     var body: some View {
         Text(state.busy.map { "正在执行：\($0)…" } ?? state.health.title)
-        Text("DNS  \(state.snapshot.effectiveDNS.joined(separator: ", "))")
-        Text("本机 IP  \(state.snapshot.ip)")
+        if !state.snapshot.effectiveDNS.isEmpty {
+            Text("DNS：\(state.snapshot.effectiveDNS.joined(separator: ", "))")
+        }
         Divider()
         Group {
             Button("一键修复 DNS") { state.repair() }
                 .keyboardShortcut("d", modifiers: [.control, .option, .command])
             Button("清理 DNS 缓存") { state.flush() }
             Menu("切换 DNS") {
+                Button("自动获取") { state.resetToAuto() }
+                Divider()
                 ForEach(state.settings.profiles) { profile in
                     Button("\(profile.name)（\(profile.servers.joined(separator: ", "))）") { state.apply(profile) }
                 }
+                Divider()
+                Button("管理方案…") { MainWindow.show(.profiles) }
             }
-            Button("恢复自动 DNS") { state.resetToAuto() }
         }
         .disabled(state.busy != nil)
         Toggle("连接隔离（修复 GitHub 报错）", isOn: Binding(get: { state.settings.isolation },
@@ -104,6 +109,9 @@ struct MenuContent: View {
         Button("重新检测") { state.checkNow() }
         Divider()
         Button("打开主窗口") { MainWindow.show() }
+        Button("设置…") { MainWindow.show(.settings) }.keyboardShortcut(",")
+        Divider()
+        Text("版本 \(AppInfo.version)")
         Button("退出 MacPilot") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 }
